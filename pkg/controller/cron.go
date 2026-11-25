@@ -46,6 +46,8 @@ func (ctrl *Controller) runCron(ctx context.Context) {
 	go middleware.SafeUntilWithContext(ctx, "submitJobs", ctrl.submitJobs, time.Minute)
 	// 定时扫描db更行job优先级
 	go middleware.SafeUntilWithContext(ctx, "refreshUpdateJob", ctrl.refreshUpdateJob, time.Minute)
+	// 定时重试失败dags
+	go middleware.SafeUntilWithContext(ctx, "refreshRetryDags", ctrl.refreshRetryDags, time.Duration(conf.Conf.RefreshRetryDagIntervalSeconds)*time.Second)
 }
 
 // 定时刷新job rank
@@ -444,4 +446,31 @@ func (ctrl *Controller) doRefreshUpdateJob(ctx context.Context, ns string) {
 			}
 		}
 	}
+}
+
+// 重试失败的dags
+func (ctrl *Controller) refreshRetryDags(ctx context.Context) {
+	log.Info("Start refreshRetryDags")
+
+	where := map[string]interface{}{
+		"phase":                 pkg.JobPhaseRunning,
+		"running_time__is_null": "",
+		// 过滤单一任务
+		"task_cnt__gt": 1,
+		"k8s":          ctrl.k8s,
+	}
+	dags, err := ctrl.db.GetDagStatus(ctx, where)
+	if err != nil {
+		log.WithError(err).Error("[refreshRetryDAGs] GetDagStatus fail")
+		return
+	}
+
+	workqueue.ParallelizeUntil(ctx, 50, len(dags), func(index int) {
+		ctrl.doRefreshRetryDags(ctx, dags[index])
+	})
+}
+
+func (ctrl *Controller) doRefreshRetryDags(ctx context.Context, dag *dao.DagStatus) {
+	log.Infof("refreshRetryDAGs dag: %+v", dag.DagID)
+
 }
