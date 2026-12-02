@@ -31,6 +31,28 @@ const (
 	FillBackJob    = "fillback"
 )
 
+const (
+	WorkflowActive               = 0
+	WorkflowArchived             = 1
+	DAGNamespace                 = "argo"
+	LabelKeyControllerInstanceID = "workflows.argoproj.io/controller-instanceid"
+	// LabelKeyWorkflowDagName Workflow的归档状态，原始定义在argo中
+	LabelKeyWorkflowArchivingStatus = "workflows.argoproj.io/workflow-archiving-status"
+	// LabelKeyWorkflowRequiredPlugins Workflow使用的插件列表
+	LabelKeyWorkflowRequiredPlugins = "workflows.argoproj.io/required-plugins"
+
+	// LabelValueWorkflowPluginAsyncTask AsyncTask异步任务插件，需要执行python代码，无法使用standalone模式
+	LabelValueWorkflowPluginAsyncTask = "async-task"
+
+	// LabelKeyWorkflowAgentMode Workflow使用的Agent模式，当前只有standalone和agentPod两种模式
+	LabelKeyWorkflowAgentMode = "computing.aidi.hobot.cc/agent-mode"
+
+	// LabelValueWorkflowAgentModeDefault Workflow使用的Agent模式，默认值表示使用AgentPod模式
+	LabelValueWorkflowAgentModeDefault = ""
+	// LabelValueWorkflowAgentModeStandAlone Workflow使用的Agent模式，使用StandAlone模式
+	LabelValueWorkflowAgentModeStandAlone = "standalone"
+)
+
 func BuildPriorityClass(p string) string {
 	switch p {
 	case Highest:

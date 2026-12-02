@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/argoproj/argo-workflows/v3/pkg/apis/workflow/v1alpha1"
 	"github.com/binbinpeng123/blitz/pkg"
 	"github.com/binbinpeng123/blitz/pkg/conf"
 	"github.com/binbinpeng123/blitz/pkg/dao"
@@ -44,8 +45,10 @@ func (ctrl *Controller) runCron(ctx context.Context) {
 	go middleware.SafeUntilWithContext(ctx, "refreshJobRank", ctrl.refreshJobRank, time.Duration(conf.Conf.RefreshJobRankIntervalMinutes)*time.Minute)
 	// 定时扫描db提交job
 	go middleware.SafeUntilWithContext(ctx, "submitJobs", ctrl.submitJobs, time.Minute)
-	// 定时扫描db更行job优先级
+	// 定时扫描db更新job优先级
 	go middleware.SafeUntilWithContext(ctx, "refreshUpdateJob", ctrl.refreshUpdateJob, time.Minute)
+	// 定时重试失败dags
+	go middleware.SafeUntilWithContext(ctx, "refreshRetryDags", ctrl.refreshRetryDags, time.Duration(conf.Conf.RefreshRetryDagIntervalSeconds)*time.Second)
 }
 
 // 定时刷新job rank
@@ -443,5 +446,64 @@ func (ctrl *Controller) doRefreshUpdateJob(ctx context.Context, ns string) {
 				log.WithField("err", err).Error(fmt.Errorf("RefreshUpdateJob: patch pg :%s for err:%v", job.JobID, err))
 			}
 		}
+	}
+}
+
+// 重试失败的dags
+func (ctrl *Controller) refreshRetryDags(ctx context.Context) {
+	log.Info("Start refreshRetryDags")
+
+	where := map[string]interface{}{
+		"phase":                 pkg.JobPhaseRunning,
+		"running_time__is_null": "",
+		// 过滤单一任务
+		"task_cnt__gt": 1,
+		"k8s":          ctrl.k8s,
+	}
+	dags, err := ctrl.db.GetDagStatus(ctx, where)
+	if err != nil {
+		log.WithError(err).Error("[refreshRetryDAGs] GetDagStatus fail")
+		return
+	}
+
+	workqueue.ParallelizeUntil(ctx, 50, len(dags), func(index int) {
+		ctrl.doRefreshRetryDags(ctx, dags[index])
+	})
+}
+
+func (ctrl *Controller) doRefreshRetryDags(ctx context.Context, dag *dao.DagStatus) {
+	log.Infof("refreshRetryDAGs dag: %+v", dag.DagID)
+
+	now := time.Now()
+	// 从queue中获取数据
+	wf, err := ctrl.wfInformer.Lister().Workflows(pkg.DAGNamespace).Get(dag.DagID)
+	if apierrors.IsNotFound(err) {
+		ctrl.argoWorkflowClient.RecallWF(ctx, []string{dag.DagID})
+		return
+	}
+	if err != nil {
+		log.WithError(err).Errorf("[refreshRetryDAGs] Getwf: %+v fail", dag.DagID)
+		return
+	}
+
+	// 失败任务重试
+	if wf.Status.Phase == v1alpha1.WorkflowFailed || wf.Status.Phase == v1alpha1.WorkflowError {
+		// retry dag
+		err := ctrl.argoWorkflowClient.RetryWF(ctx, dag.DagID, wf)
+		if err != nil {
+			log.WithError(err).Errorf("[refreshRetryDAGs] RetryWF: %+v fail", dag.DagID)
+			return
+		}
+	}
+
+	// 更新数据库中dag任务状态
+	update := &dao.DagUpdateParams{
+		RunningTime: now,
+	}
+	if dag.Archived == pkg.WorkflowArchived {
+		update.Archived = new(pkg.WorkflowActive)
+	}
+	if err = ctrl.db.UpdateDagStatus(ctx, dag.DagID, dag.Name, update); err != nil {
+		log.WithError(err).Errorf("[refreshRetryDAGs] UpdateDagStatus: %+v fail", dag.DagID)
 	}
 }

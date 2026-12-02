@@ -3,6 +3,8 @@ package pkg
 import (
 	"strings"
 	"time"
+
+	"github.com/binbinpeng123/blitz/pkg/conf"
 )
 
 func Retry(times int, f func() error) error {
@@ -23,4 +25,23 @@ func IsRedisNilError(err error) bool {
 	}
 
 	return strings.Contains(err.Error(), "redis: nil")
+}
+
+func GetWorkflowShard(k8s string) conf.WorkflowShard {
+	argoConfig, ok := conf.Conf.WorkflowConfig[k8s]
+	if !ok {
+		return conf.WorkflowShard{}
+	}
+	return conf.WorkflowShard{
+		InstanceIDPrefix: argoConfig.InstanceIDPrefix,
+		Shards:           argoConfig.Shards,
+		ScaleDown:        argoConfig.ScaleDown,
+	}
+}
+
+func GetAgentMode(containAsyncTask bool) string {
+	if containAsyncTask {
+		return LabelValueWorkflowAgentModeDefault
+	}
+	return LabelValueWorkflowAgentModeStandAlone
 }
