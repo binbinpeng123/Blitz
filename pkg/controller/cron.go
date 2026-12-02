@@ -41,6 +41,8 @@ var (
 
 // 定时从db中取任务执行
 func (ctrl *Controller) runCron(ctx context.Context) {
+	// 定时扫描termination任务放入workqueue补偿处理
+	go middleware.SafeUntilWithContext(ctx, "procesTerminationJobs", ctrl.processTerminationJobs, time.Duration(conf.Conf.RefreshTerminatingJobIntervalSeconds)*time.Second)
 	// 定时刷新job rank
 	go middleware.SafeUntilWithContext(ctx, "refreshJobRank", ctrl.refreshJobRank, time.Duration(conf.Conf.RefreshJobRankIntervalMinutes)*time.Minute)
 	// 定时扫描db提交job
@@ -49,6 +51,37 @@ func (ctrl *Controller) runCron(ctx context.Context) {
 	go middleware.SafeUntilWithContext(ctx, "refreshUpdateJob", ctrl.refreshUpdateJob, time.Minute)
 	// 定时重试失败dags
 	go middleware.SafeUntilWithContext(ctx, "refreshRetryDags", ctrl.refreshRetryDags, time.Duration(conf.Conf.RefreshRetryDagIntervalSeconds)*time.Second)
+}
+
+// processTerminatingJobs 定期扫描处于Terminating状态的任务，放入workqueue进行补偿处理
+func (ctrl *Controller) processTerminationJobs(ctx context.Context) {
+	log.Info("Start processTerminatingJobs")
+
+	limit := 2000
+	lastID := 0
+	fields := []string{"id", "namespace", "job_id"}
+	where := map[string]interface{}{
+		"phase":        pkg.JobPhaseTerminating,
+		"k8s":          ctrl.k8s,
+		"id__gt":       lastID,
+		"id__order_by": "asc",
+	}
+
+	for {
+		jobs, err := ctrl.db.GetJobStatus(ctx, where, limit, 0, fields...)
+		if err != nil {
+			log.WithField("err", err).Error("Get jobs fail")
+			return
+		}
+		for _, job := range jobs {
+			ctrl.jobTerminatingQueue.Add(job.Namespace + "/" + job.JobID)
+		}
+		if len(jobs) < limit {
+			break
+		}
+		lastID = int(jobs[len(jobs)-1].ID)
+		where["id__gt"] = lastID
+	}
 }
 
 // 定时刷新job rank
