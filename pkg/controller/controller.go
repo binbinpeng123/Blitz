@@ -8,10 +8,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	wfv1 "github.com/argoproj/argo-workflows/v3/pkg/apis/workflow/v1alpha1"
+	wfversioned "github.com/argoproj/argo-workflows/v3/pkg/client/clientset/versioned"
 	"github.com/binbinpeng123/blitz/pkg"
 	"github.com/binbinpeng123/blitz/pkg/client"
 	"github.com/binbinpeng123/blitz/pkg/dao"
 	"github.com/binbinpeng123/blitz/pkg/rank"
+	"github.com/binbinpeng123/blitz/pkg/workload"
 	"github.com/petermattis/goid"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
@@ -41,6 +44,7 @@ const (
 	annotationRetryRound = "retry_round"
 	vjStatusIndex        = "vjStatus"
 	vjResyncPeriod       = 20 * time.Minute
+	wfResyncPeriod       = 30 * time.Minute
 )
 
 type Controller struct {
@@ -71,6 +75,14 @@ type Controller struct {
 	// runningQueue 用于处理Running状态的任务
 	jobRunningQueue workqueue.DelayingInterface
 
+	// argo-workflows
+	wfClient   wfversioned.Interface
+	wfInformer *WorkflowInformer
+	wfQueue    workqueue.RateLimitingInterface
+
+	// client
+	argoWorkflowClient workload.ArgoWorkflow
+
 	rankController *rank.RankController
 
 	redisClient *client.RedisClient
@@ -95,6 +107,9 @@ func NewController(config *rest.Config, kubeClient kubernetes.Interface, k8s str
 		jobTerminatingQueue:    workqueue.NewNamedDelayingQueue("job-terminating"),
 		jobRunningQueue:        workqueue.NewNamedDelayingQueue("job-running"),
 		rankController:         rank.NewRankController(),
+		argoWorkflowClient:     *workload.NewArgoWorkflowCli(k8s, "", config),
+		wfClient:               wfversioned.NewForConfigOrDie(config),
+		wfQueue:                workqueue.NewNamedRateLimitingQueue(workqueue.DefaultControllerRateLimiter(), "wf"),
 
 		redisClient: client.NewRedisClient(),
 	}
@@ -135,10 +150,18 @@ func (ctrl *Controller) Run(ctx context.Context, workers int) {
 	ctrl.initVJInformer()
 
 	// 启动informer
-	k8sFactory.Start(ctx.Done())
-	podInformerFactory.Start(ctx.Done())
-	volcanoFactory.Start(ctx.Done())
+	go k8sFactory.Start(ctx.Done())
+	go podInformerFactory.Start(ctx.Done())
 	log.Info("Kubernetes informers started")
+
+	// 启动vj informer
+	go volcanoFactory.Start(ctx.Done())
+	log.Info("Volcano informers started")
+
+	// 初始化Argo Workflow Informer
+	ctrl.initWFInformer()
+	ctrl.wfInformer.Start(ctx.Done())
+	log.Info("Argo Workflow informers started")
 
 	// 等待List-Watch机制同步数据完成
 	c, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -148,7 +171,8 @@ func (ctrl *Controller) Run(ctx context.Context, workers int) {
 		c.Done(),
 		ctrl.podInformer.Informer().HasSynced,
 		ctrl.evInformer.Informer().HasSynced,
-		ctrl.vjInformer.Informer().HasSynced) {
+		ctrl.vjInformer.Informer().HasSynced,
+		ctrl.wfInformer.HasSynced) {
 		log.Fatal("Timed out waiting for caches to sync")
 	}
 	log.Info("All informer caches synced successfully")
@@ -465,6 +489,60 @@ func (ctrl *Controller) initVJInformer() {
 			},
 		},
 	})
+}
+
+func (ctrl *Controller) initWFInformer() {
+	wfInformer := NewWorkflowInformer(ctrl.wfClient, pkg.DAGNamespace, wfResyncPeriod, ctrl.argoWorkflowClient.WorkflowShard.GetWorkflowInformerInstanceIDs())
+	wfInformer.AddEventHandler(cache.FilteringResourceEventHandler{
+		FilterFunc: ctrl.filterWF,
+		Handler: cache.ResourceEventHandlerFuncs{
+			AddFunc: func(obj interface{}) {
+				ctrl.enqueue(obj, ctrl.wfQueue)
+			},
+			UpdateFunc: func(oldObj, newObj interface{}) {
+				ctrl.enqueue(newObj, ctrl.wfQueue)
+			},
+			DeleteFunc: func(obj interface{}) {
+				ctrl.enqueue(obj, ctrl.wfQueue)
+			},
+		},
+	})
+	ctrl.wfInformer = wfInformer
+}
+
+// filterWF 过滤需要处理的Workflow对象
+// 只有已完成的Workflow（Succeeded/Failed）才会被处理
+// 参数:
+//   - obj: Workflow对象
+//
+// 返回值:
+//   - bool: 是否应该处理该对象
+func (ctrl *Controller) filterWF(obj interface{}) bool {
+	wf, ok := obj.(*wfv1.Workflow)
+	if !ok {
+		// 处理对象被删除的情况
+		newObj, ok := obj.(cache.DeletedFinalStateUnknown)
+		if !ok {
+			log.Debug("Object is neither Workflow nor DeletedFinalStateUnknown")
+			return false
+		}
+		wf, ok = newObj.Obj.(*wfv1.Workflow)
+		if !ok {
+			log.WithField("type", fmt.Sprintf("%T", newObj.Obj)).Debug("Deleted object is not a Workflow")
+			return false
+		}
+		log.WithField("workflow", wf.Name).Debug("Processing deleted workflow")
+	}
+
+	// 只处理已完成的Workflow
+	isCompleted := wf.Status.Phase.Completed()
+	log.WithFields(log.Fields{
+		"workflow":  wf.Name,
+		"phase":     wf.Status.Phase,
+		"completed": isCompleted,
+	}).Debug("Workflow filter result")
+
+	return isCompleted
 }
 
 func (ctrl *Controller) enqueue(obj interface{}, q workqueue.RateLimitingInterface) {

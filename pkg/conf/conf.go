@@ -2,7 +2,9 @@ package conf
 
 import (
 	"fmt"
+	"hash/fnv"
 	"os"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -54,16 +56,19 @@ type Redis struct {
 }
 
 type Config struct {
-	K8SKubeconfig                  map[string]string `yaml:"k8s_kubeconfig"`
-	DBDsn                          map[string]string `yaml:"db_dsn"`
-	DBMaxOpenConns                 int               `yaml:"db_max_open_conns"`
-	DBMaxIdleConns                 int               `yaml:"db_max_idle_conns"`
-	DBConnMaxLifetimeSeconds       int               `yaml:"db_conn_max_lifetime_seconds"`
-	DBConnMaxIdleTimeSeconds       int               `yaml:"db_conn_max_idle_time_seconds"`
-	RefreshJobRankIntervalMinutes  int               `yaml:"refresh_job_rank_interval_minutes"`
-	RefreshRetryDagIntervalSeconds int               `yaml:"refresh_retry_dag_interval_seconds"`
-	MaximumQueuePendingJobs        int               `yaml:"maximum_queue_pending_jobs"`
-	SubmitJobNum                   int64             `yaml:"submit_job_num"`
+	K8SKubeconfig                  map[string]string     `yaml:"k8s_kubeconfig"`
+	DBDsn                          map[string]string     `yaml:"db_dsn"`
+	DBMaxOpenConns                 int                   `yaml:"db_max_open_conns"`
+	DBMaxIdleConns                 int                   `yaml:"db_max_idle_conns"`
+	DBConnMaxLifetimeSeconds       int                   `yaml:"db_conn_max_lifetime_seconds"`
+	DBConnMaxIdleTimeSeconds       int                   `yaml:"db_conn_max_idle_time_seconds"`
+	RefreshJobRankIntervalMinutes  int                   `yaml:"refresh_job_rank_interval_minutes"`
+	RefreshRetryDagIntervalSeconds int                   `yaml:"refresh_retry_dag_interval_seconds"`
+	MaximumQueuePendingJobs        int                   `yaml:"maximum_queue_pending_jobs"`
+	SubmitJobNum                   int64                 `yaml:"submit_job_num"`
+	WorkflowConfig                 map[string]ArgoConfig `yaml:"argo_config"`
+	ArgoCallBackTimeDuration       int32                 `yaml:"argo_call_back_time_duration"`
+	ArgoWfTTL                      int32                 `yaml:"argo_wf_ttl"`
 
 	// Redis
 	RedisConfig *Redis `yaml:"redis" mapstructure:"redis"`
@@ -135,4 +140,59 @@ func (f *Config) Check() {
 	if err := f.ValidateDatabase(); err != nil {
 		panic(err)
 	}
+}
+
+type WorkflowShard struct {
+	// InstanceIDPrefix 实例ID前缀
+	InstanceIDPrefix string `yaml:"instanceIDPrefix"`
+	// Shards 当前分片的总量，启动infomer时使用该值
+	Shards int `yaml:"shards"`
+	// ScaleDown 表示将要缩容到此分片，创建新的Workflow时使用该值进行分片
+	ScaleDown int `yaml:"scaledown"`
+}
+
+func (item *WorkflowShard) GetInstanceIDPrefix() string {
+	prefix := "workflow-controller-"
+	if item.InstanceIDPrefix != "" {
+		prefix = item.InstanceIDPrefix
+	}
+
+	return prefix
+}
+
+func (item *WorkflowShard) GetWorkflowInformerInstanceIDs() []string {
+	instanceIDs := []string{""}
+	for i := 0; i < item.Shards; i++ {
+		instanceIDs = append(instanceIDs, item.InstanceIDPrefix+strconv.Itoa(i))
+	}
+
+	return instanceIDs
+}
+
+func (item *WorkflowShard) GetWorkflowInstanceID(workflow string) string {
+	if item.Shards <= 0 {
+		return ""
+	}
+	shards := item.Shards
+
+	h := fnv.New32a()
+	h.Write([]byte(workflow))
+	idx := h.Sum32() % uint32(shards)
+	return item.InstanceIDPrefix + strconv.Itoa(int(idx))
+}
+
+type ArgoConfig struct {
+	ArgoUrl                string `yaml:"argo_url"`
+	ArgoPath               string `yaml:"argo_path"`
+	ArgoHTTP1              bool   `yaml:"argo_http1"`
+	ArgoSecure             bool   `yaml:"argo_secure"`
+	ArgoInstanceID         string `yaml:"argo_instance_id"`
+	ArgoInsecureSkipVerify bool   `yaml:"argo_insecure_skip_verify"`
+	ArgoAuth               string `yaml:"argo_auth"`
+	// InstanceIDPrefix 自定义instance id前缀
+	InstanceIDPrefix string `yaml:"instance_id_prefix"`
+	// Shards 当前分片的总量，启动infomer时使用该值
+	Shards int `yaml:"shards"`
+	// 表示将要缩容到次分片数，创建新的Workflow时使用该值进行分片
+	ScaleDown int `yaml:"scaledown"`
 }
