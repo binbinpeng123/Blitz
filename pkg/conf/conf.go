@@ -56,19 +56,20 @@ type Redis struct {
 }
 
 type Config struct {
-	K8SKubeconfig                  map[string]string     `yaml:"k8s_kubeconfig"`
-	DBDsn                          map[string]string     `yaml:"db_dsn"`
-	DBMaxOpenConns                 int                   `yaml:"db_max_open_conns"`
-	DBMaxIdleConns                 int                   `yaml:"db_max_idle_conns"`
-	DBConnMaxLifetimeSeconds       int                   `yaml:"db_conn_max_lifetime_seconds"`
-	DBConnMaxIdleTimeSeconds       int                   `yaml:"db_conn_max_idle_time_seconds"`
-	RefreshJobRankIntervalMinutes  int                   `yaml:"refresh_job_rank_interval_minutes"`
-	RefreshRetryDagIntervalSeconds int                   `yaml:"refresh_retry_dag_interval_seconds"`
-	MaximumQueuePendingJobs        int                   `yaml:"maximum_queue_pending_jobs"`
-	SubmitJobNum                   int64                 `yaml:"submit_job_num"`
-	WorkflowConfig                 map[string]ArgoConfig `yaml:"argo_config"`
-	ArgoCallBackTimeDuration       int32                 `yaml:"argo_call_back_time_duration"`
-	ArgoWfTTL                      int32                 `yaml:"argo_wf_ttl"`
+	K8SKubeconfig                        map[string]string     `yaml:"k8s_kubeconfig"`
+	DBDsn                                map[string]string     `yaml:"db_dsn"`
+	DBMaxOpenConns                       int                   `yaml:"db_max_open_conns"`
+	DBMaxIdleConns                       int                   `yaml:"db_max_idle_conns"`
+	DBConnMaxLifetimeSeconds             int                   `yaml:"db_conn_max_lifetime_seconds"`
+	DBConnMaxIdleTimeSeconds             int                   `yaml:"db_conn_max_idle_time_seconds"`
+	RefreshJobRankIntervalMinutes        int                   `yaml:"refresh_job_rank_interval_minutes"`
+	RefreshRetryDagIntervalSeconds       int                   `yaml:"refresh_retry_dag_interval_seconds"`
+	RefreshTerminatingJobIntervalSeconds int                   `yaml:"refresh_terminating_job_interval_seconds"`
+	MaximumQueuePendingJobs              int                   `yaml:"maximum_queue_pending_jobs"`
+	SubmitJobNum                         int64                 `yaml:"submit_job_num"`
+	WorkflowConfig                       map[string]ArgoConfig `yaml:"argo_config"`
+	ArgoCallBackTimeDuration             int32                 `yaml:"argo_call_back_time_duration"`
+	ArgoWfTTL                            int32                 `yaml:"argo_wf_ttl"`
 
 	// Redis
 	RedisConfig *Redis `yaml:"redis" mapstructure:"redis"`
